@@ -1,19 +1,15 @@
 import { useState } from "react";
 import { api } from "../api";
 
-export default function Signup({ onSignupSuccess, onLogin }) {
-  const [form, setForm] = useState({
-    participant_id: "",
-    name: "",
-    email: "",
-  });
+export default function Signup({
+  onSignupSuccess,
+  onLogin,
+  onBackToConsent,
+  consentDetails,
+}) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
-
-  function updateField(field, value) {
-    setForm((previous) => ({ ...previous, [field]: value }));
-  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -22,7 +18,7 @@ export default function Signup({ onSignupSuccess, onLogin }) {
     setLoading(true);
 
     try {
-      await api.signup(form);
+      await api.signup(consentDetails);
       setSuccess("Account created successfully. Please log in.");
       setTimeout(onSignupSuccess, 900);
     } catch (err) {
@@ -51,42 +47,23 @@ export default function Signup({ onSignupSuccess, onLogin }) {
           <div className="shield">🛡️</div>
           <h2>Participant Registration</h2>
           <p className="muted">
-            Use the participant details provided for your study.
+            Create an account with the participant details and consent you just provided.
           </p>
 
           {error && <div className="error">{error}</div>}
           {success && <div className="success">{success}</div>}
 
           <form onSubmit={handleSubmit}>
-            <label htmlFor="participant">Participant ID</label>
-            <input
-              id="participant"
-              required
-              value={form.participant_id}
-              onChange={(event) =>
-                updateField("participant_id", event.target.value)
-              }
-              placeholder="Example: P001"
-            />
-
-            <label htmlFor="name">Full Name</label>
-            <input
-              id="name"
-              required
-              value={form.name}
-              onChange={(event) => updateField("name", event.target.value)}
-              placeholder="Enter your name"
-            />
+            <label htmlFor="name">Participant name</label>
+            <input id="name" value={consentDetails.name} readOnly />
 
             <label htmlFor="signup-email">Email</label>
             <input
               id="signup-email"
               type="email"
-              required
               autoComplete="email"
-              value={form.email}
-              onChange={(event) => updateField("email", event.target.value)}
-              placeholder="Enter your email"
+              value={consentDetails.email}
+              readOnly
             />
 
             <button className="primary-button full" disabled={loading}>
@@ -98,6 +75,11 @@ export default function Signup({ onSignupSuccess, onLogin }) {
             Already registered?{" "}
             <button className="link-button" onClick={onLogin}>
               Login
+            </button>
+          </div>
+          <div className="switch-auth">
+            <button className="link-button" onClick={onBackToConsent}>
+              Review or change consent details
             </button>
           </div>
         </div>

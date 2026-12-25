@@ -3,26 +3,36 @@
 ## Stack
 - Frontend: React + Vite
 - Backend: FastAPI
-- Database: SQLite + SQLAlchemy
-- Authentication: email-only participant access + JWT; separate environment-configured admin login
+- Database: PostgreSQL on Render; SQLite for local development
+- Participant sign-in: email only; participant IDs and scores are not exposed in participant pages
+- Admin access: separate credentials configured through environment variables
 
 ## Participant workflow
-1. Scan the QR code and open the portal.
-2. Register with a name, participant ID and email, then log in with the email address. Only the pre-test is available initially.
-3. Complete the supplied Google Form and confirm submission in the portal. The portal stores the completion timestamp.
-4. The educational intervention becomes available permanently after pre-test completion. Participants can return to the intervention and see saved progress across all 12 modules.
-5. After all 12 modules are complete, the post-test unlocks immediately.
-6. Complete the post-test and confirm submission. The portal stores the completion timestamp.
+1. Before login or signup, review the in-site consent summary. Enter your name and email, draw your signature, and check **I agree and continue**. The server records the consent timestamp and stores the signature encrypted with the participant record.
+2. Register or sign in with the consent email. Participants do not create or enter a password or participant ID. Login requires only the registered email address.
+3. Complete the native website pre-test. It contains only Sections B and C of the supplied questionnaire. The backend validates every answer and records the submission before unlocking the intervention.
+4. Complete all 12 intervention modules. The post-test then unlocks immediately and uses the same Sections B and C questions.
+5. Scores are calculated and saved on the server, linked to the participant's internal database record. Participants can see completion status and module progress, but never scores.
 
-**Important verification limitation:** participant sign-in uses email only, as requested. A normal embedded Google Form does not expose its submission event or response score to this website. Participants confirm submission in the portal; an administrator enters the score in the protected admin view after checking the form response. Scores are available only to the admin and are stored with each participant record.
+## Native assessment content and scoring
 
-## Assessment form
-The supplied form URL is configured as the participant-facing `/viewform` URL and is used for both the pre-test and post-test.
+The questionnaire wording, order, and answer choices are reproduced from Sections B and C of the source form; Section A is not included. Section B is scored on the server using the supplied answer key: one point per correct answer, zero for an incorrect answer, maximum 30. Section C is stored with the submission as a survey and has no score weight. The total score equals the Section B score. Both sections require an answer to every question.
 
-## Admin access
-Set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` in `backend/.env` before running the API. Use the Admin login link on the participant login page to view participant names, emails, pre-test scores and post-test scores. Participant accounts do not use passwords.
+The API does not return answer keys, responses, or scores to participants. Authenticated administrators can view and update the 0–30 score in the admin area. The native submission, section answers, scores, and completion timestamp are stored in the database with the participant's internal record ID.
 
-## Run backend
+## Email-only participant sign-in
+
+Participant email addresses are not verified during login. Anyone who knows a registered participant's email can access that account and its progress. This was chosen for simplicity at the user's request; it is not suitable where verified identity or stronger privacy is required.
+
+## Admin access and participant deletion
+
+Set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` in the backend environment (`backend/.env` locally or the API service's environment settings on Render). Use **Admin login** on the portal. The protected admin page shows participant names, emails, consent dates, and assessment dates; admins can enter or edit Section B/total scores. Section C is not scored. Consent signatures are never returned by participant or admin listing APIs.
+
+An administrator can permanently delete a participant by typing the participant's email in the confirmation dialog. The server deletes the participant, consent and encrypted signature, native assessment answers and scores, module progress, and any retained legacy records in one operation. This cannot be undone. Hosted database snapshots or backups, if retained by the provider, follow that provider's retention policy.
+
+## Run locally
+
+### Backend
 ```bash
 cd backend
 python -m venv .venv
@@ -32,20 +42,19 @@ pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
 
-## Run frontend
+Set `SECRET_KEY`, `CONSENT_SIGNATURE_ENCRYPTION_KEY` (a separate private random value), `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in `backend/.env`. Signature encryption is authenticated; retain its key while signed-consent records must remain protected. Without `DATABASE_URL`, the API uses `backend/research.db`.
+
+### Frontend
 ```bash
 cd frontend
 npm install
-# Copy .env.example to .env
 npm run dev
 ```
 
-Set a strong `SECRET_KEY` and production `ALLOWED_ORIGINS` before deployment.
+The local API URL defaults to `http://127.0.0.1:8000/api`; set `VITE_API_URL` in `frontend/.env` only if the API runs elsewhere.
 
 ## Deploy to Render
-1. Push this repository to GitHub.
-2. In Render, create a Blueprint and select `gym-infection-prevention-portal-updated/rohan research/render.yaml`.
-3. Enter `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` when prompted, then apply the Blueprint.
-4. Open the frontend at `https://gym-infection-prevention-portal.onrender.com`.
 
-The Blueprint creates a React static site, FastAPI service, and PostgreSQL database. The database and API use Render's free plans, which are suitable for a temporary demo only: the free database expires and the free API may sleep. Do not store real participant records there. Upgrade to persistent paid hosting before collecting or relying on research data. The API's PostgreSQL connection is configured through `DATABASE_URL`; local development continues to use SQLite when that variable is unset.
+The Blueprint is `render.yaml`. It creates a React static site, FastAPI service, and PostgreSQL database. The current free database is temporary and expires; use demo data only, and do not store real participant records there. Upgrade to persistent hosting before collecting or relying on research data.
+
+For the deployed API, set admin credentials and `CONSENT_SIGNATURE_ENCRYPTION_KEY` in Render's environment settings. Keep all secrets private and do not commit them. Native assessment submissions do not depend on Google Forms or an external verification webhook.

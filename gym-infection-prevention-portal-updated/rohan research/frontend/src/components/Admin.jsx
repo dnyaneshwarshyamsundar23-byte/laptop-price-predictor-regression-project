@@ -8,7 +8,11 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
   const [drafts, setDrafts] = useState({});
   const [savingKey, setSavingKey] = useState("");
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteEmail, setDeleteEmail] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   async function loadRows() {
     setLoading(true);
@@ -30,8 +34,8 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
   async function saveScore(row, assessment) {
     const key = `${row.id}-${assessment}`;
     const value = drafts[key];
-    if (value === "" || !Number.isFinite(Number(value)) || Number(value) < 0) {
-      setError("Enter a valid score of zero or higher.");
+    if (value === "" || !Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 30) {
+      setError("Enter a whole-number Section B score from 0 to 30.");
       return;
     }
     setSavingKey(key);
@@ -46,12 +50,36 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
     }
   }
 
+  async function deleteParticipant(event) {
+    event.preventDefault();
+    if (!deleteTarget) return;
+    if (deleteEmail.trim().toLowerCase() !== deleteTarget.email.toLowerCase()) {
+      setError("Enter the participant's email address to confirm permanent deletion.");
+      return;
+    }
+
+    setDeleting(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.deleteParticipant(deleteTarget.id, deleteEmail);
+      setSuccess(`Participant ${deleteTarget.name} and related records were permanently deleted.`);
+      setDeleteTarget(null);
+      setDeleteEmail("");
+      await loadRows();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   function scoreCell(row, assessment) {
     const key = `${row.id}-${assessment}`;
     const completedAt = row[`${assessment}_completed_at`];
     return (
       <div className="admin-score-editor">
-        <input aria-label={`${assessment} score for ${row.name}`} type="number" min="0" step="0.01" value={drafts[key] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [key]: event.target.value }))} placeholder={completedAt ? "Enter score" : "Not completed"} disabled={!completedAt} />
+        <input aria-label={`${assessment} Section B score for ${row.name}`} type="number" min="0" max="30" step="1" value={drafts[key] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [key]: event.target.value }))} placeholder={completedAt ? "Enter score" : "Not completed"} disabled={!completedAt} />
         <button className="score-save-button" disabled={!completedAt || savingKey === key || String(drafts[key] ?? "") === String(row[`${assessment}_score`] ?? "")} onClick={() => saveScore(row, assessment)}>{savingKey === key ? "Saving…" : "Save"}</button>
       </div>
     );
@@ -95,16 +123,66 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
     <>
       <header className="topbar"><div className="brand">🛡️ Gym Infection Prevention · Admin</div><button className="logout-button" onClick={onLogout}>Logout</button></header>
       <main className="container">
-        <section className="welcome hero-card"><div><span className="research-badge">RESTRICTED ADMIN VIEW</span><h1>Assessment Scores</h1><p>Scores are shown with participant names from the research database.</p></div><button className="logout-button" onClick={loadRows} disabled={loading}>Refresh</button></section>
-        {error && <div className="error">{error}</div>}
+        <section className="welcome hero-card"><div><span className="research-badge">RESTRICTED ADMIN VIEW</span><h1>Assessment Scores</h1><p>Section B and total scores (0–30) are shown with participant names. Section C is stored as a survey and is not scored.</p></div><button className="logout-button" onClick={loadRows} disabled={loading}>Refresh</button></section>
+        {error && !deleteTarget && <div className="error">{error}</div>}
+        {success && <div className="success">{success}</div>}
         <section className="admin-table-card">
           {loading ? <p>Loading assessment records…</p> : rows.length === 0 ? <p>No participant records are available yet.</p> : (
-            <div className="table-scroll"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Pre-test score</th><th>Pre-test date</th><th>Post-test score</th><th>Post-test date</th></tr></thead>
-              <tbody>{rows.map((row) => <tr key={row.id}><td>{row.name}</td><td>{row.email}</td><td>{scoreCell(row, "pretest")}</td><td>{row.pretest_completed_at ? new Date(row.pretest_completed_at + "Z").toLocaleString() : "—"}</td><td>{scoreCell(row, "posttest")}</td><td>{row.posttest_completed_at ? new Date(row.posttest_completed_at + "Z").toLocaleString() : "—"}</td></tr>)}</tbody>
+            <div className="table-scroll"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Consent date</th><th>Pre-test B / total (0–30)</th><th>Pre-test date</th><th>Post-test B / total (0–30)</th><th>Post-test date</th><th>Participant record</th></tr></thead>
+              <tbody>{rows.map((row) => <tr key={row.id}><td>{row.name}</td><td>{row.email}</td><td>{row.consent_accepted_at ? new Date(`${row.consent_accepted_at}Z`).toLocaleString() : "—"}</td><td>{scoreCell(row, "pretest")}</td><td>{row.pretest_completed_at ? new Date(row.pretest_completed_at + "Z").toLocaleString() : "—"}</td><td>{scoreCell(row, "posttest")}</td><td>{row.posttest_completed_at ? new Date(row.posttest_completed_at + "Z").toLocaleString() : "—"}</td><td><button className="danger-button" onClick={() => { setDeleteTarget(row); setDeleteEmail(""); setError(""); }}>Delete participant</button></td></tr>)}</tbody>
             </table></div>
           )}
         </section>
       </main>
+      {deleteTarget && (
+        <div className="confirm-delete-overlay" role="presentation">
+          <section
+            className="confirm-delete-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-participant-title"
+          >
+            <h2 id="delete-participant-title">Permanently delete participant?</h2>
+            <p>
+              This removes <strong>{deleteTarget.name}</strong>, their consent
+              and encrypted signature, native assessment answers and scores,
+              module progress, and any legacy records. This cannot be undone.
+            </p>
+            <form onSubmit={deleteParticipant}>
+              {error && <div className="error" role="alert">{error}</div>}
+              <label htmlFor="delete-participant-email">
+                Type this participant&apos;s email to confirm: {deleteTarget.email}
+              </label>
+              <input
+                id="delete-participant-email"
+                type="email"
+                autoComplete="off"
+                autoFocus
+                required
+                value={deleteEmail}
+                onChange={(event) => setDeleteEmail(event.target.value)}
+              />
+              <div className="confirm-delete-actions">
+                <button
+                  type="button"
+                  className="logout-button"
+                  disabled={deleting}
+                  onClick={() => { setDeleteTarget(null); setDeleteEmail(""); setError(""); }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="danger-button"
+                  disabled={deleting || deleteEmail.trim().toLowerCase() !== deleteTarget.email.toLowerCase()}
+                >
+                  {deleting ? "Deleting…" : "Permanently delete"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </>
   );
 }

@@ -2,11 +2,14 @@ from datetime import datetime
 
 from sqlalchemy import (
     String,
+    Text,
     Integer,
     Boolean,
     DateTime,
     Float,
-    ForeignKey
+    ForeignKey,
+    JSON,
+    UniqueConstraint,
 )
 
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -24,6 +27,7 @@ class Student(Base):
         index=True
     )
 
+    # Legacy database column; new signups receive an opaque value not exposed to participants.
     participant_id: Mapped[str] = mapped_column(
         String(50),
         unique=True,
@@ -44,9 +48,21 @@ class Student(Base):
     # no longer uses a password; this holds an unshared random value on signup.
     password_hash: Mapped[str] = mapped_column(String(500))
 
+    consent_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+
+    consent_signature_encrypted: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+
     pretest_completed: Mapped[bool] = mapped_column(
         Boolean,
         default=False
+    )
+
+    pretest_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
     )
 
     pretest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -68,6 +84,10 @@ class Student(Base):
     posttest_completed: Mapped[bool] = mapped_column(
         Boolean,
         default=False
+    )
+
+    posttest_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
     )
 
     posttest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -109,3 +129,63 @@ class ModuleProgress(Base):
         DateTime,
         nullable=True
     )
+
+
+class GoogleFormResponse(Base):
+
+    __tablename__ = "google_form_responses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    response_id: Mapped[str] = mapped_column(
+        String(255), unique=True, nullable=False
+    )
+
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("students.id"), index=True
+    )
+
+    assessment: Mapped[str] = mapped_column(String(10))
+
+    submitted_at: Mapped[datetime] = mapped_column(DateTime)
+
+    verified_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow
+    )
+
+
+class ParticipantAssessment(Base):
+    __tablename__ = "participant_assessments"
+    __table_args__ = (
+        UniqueConstraint(
+            "student_id",
+            "assessment_type",
+            name="uq_participant_assessment_type",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("students.id"), index=True
+    )
+    assessment_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    section_b_answers: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    section_c_answers: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    section_b_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_c_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class ParticipantLoginCode(Base):
+    __tablename__ = "participant_login_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("students.id"), index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

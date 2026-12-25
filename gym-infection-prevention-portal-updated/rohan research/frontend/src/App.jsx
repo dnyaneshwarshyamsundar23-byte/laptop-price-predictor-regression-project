@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import ConsentGate from "./components/ConsentGate";
 import Login from "./components/Login";
 import Signup from "./components/Signup";
 import Dashboard from "./components/Dashboard";
@@ -7,7 +8,9 @@ import Admin from "./components/Admin";
 import { api } from "./api";
 
 export default function App() {
-  const [screen, setScreen] = useState("loading");
+  const [screen, setScreen] = useState("consent");
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [consentDetails, setConsentDetails] = useState(null);
   const [student, setStudent] = useState(null);
 
   async function loadStudent() {
@@ -29,20 +32,47 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    loadStudent();
-  }, []);
+  async function handleConsentContinue(details) {
+    setConsentDetails(details);
+    setConsentAccepted(true);
+    if (!localStorage.getItem("token")) {
+      setScreen("login");
+      return;
+    }
+
+    setScreen("loading");
+    try {
+      await api.acceptConsent(details);
+      await loadStudent();
+    } catch {
+      localStorage.removeItem("token");
+      setStudent(null);
+      setScreen("login");
+    }
+  }
 
   function handleLogout() {
     localStorage.removeItem("token");
     setStudent(null);
-    setScreen("login");
+    setConsentAccepted(false);
+    setConsentDetails(null);
+    setScreen("consent");
+  }
+
+  function returnToConsent() {
+    setConsentAccepted(false);
+    setConsentDetails(null);
+    setScreen("consent");
   }
 
   async function refreshStudent() {
     const data = await api.getMe();
     setStudent(data);
     return data;
+  }
+
+  if (!consentAccepted) {
+    return <ConsentGate onContinue={handleConsentContinue} />;
   }
 
   if (screen === "loading") {
@@ -57,11 +87,14 @@ export default function App() {
   if (screen === "login") {
     return (
       <Login
+        consentDetails={consentDetails}
         onLogin={async () => {
+          await api.acceptConsent(consentDetails);
           await loadStudent();
         }}
         onSignup={() => setScreen("signup")}
         onAdminLogin={() => setScreen("admin-login")}
+        onBackToConsent={returnToConsent}
       />
     );
   }
@@ -77,8 +110,10 @@ export default function App() {
   if (screen === "signup") {
     return (
       <Signup
+        consentDetails={consentDetails}
         onSignupSuccess={() => setScreen("login")}
         onLogin={() => setScreen("login")}
+        onBackToConsent={returnToConsent}
       />
     );
   }

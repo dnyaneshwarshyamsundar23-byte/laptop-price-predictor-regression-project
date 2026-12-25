@@ -1,19 +1,45 @@
+import base64
+import hashlib
 import os
 import hmac
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
+from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, inspect, text
+from sqlalchemy import select, inspect, text, func, delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 load_dotenv()
 
 from database import engine, get_db, Base
-from models import Student, ModuleProgress
-from schemas import SignupRequest, LoginRequest, AdminLoginRequest, AssessmentSubmission, AssessmentScore
+from models import (
+    GoogleFormResponse,
+    ModuleProgress,
+    ParticipantAssessment,
+    ParticipantLoginCode,
+    Student,
+)
+from schemas import (
+    SignupRequest,
+    ConsentAcceptanceRequest,
+    AdminLoginRequest,
+    AssessmentScore,
+    NativeAssessmentSubmission,
+    ParticipantDeletionRequest,
+    ParticipantLoginRequest,
+)
+from assessment_content import (
+    SECTION_B_ANSWER_KEY,
+    SECTION_B_CHOICE_IDS,
+    SECTION_B_QUESTION_IDS,
+    SECTION_C_CHOICE_LABELS,
+    SECTION_C_QUESTION_IDS,
+    public_assessment_questions,
+)
 from auth import (
     hash_password,
     create_access_token,
@@ -24,15 +50,19 @@ from auth import (
 
 Base.metadata.create_all(bind=engine)
 
-# Lightweight migration for existing SQLite installations.
+# Lightweight migration for existing SQLite and PostgreSQL installations.
 def migrate_assessment_columns():
     inspector = inspect(engine)
     columns = {column["name"] for column in inspector.get_columns("students")}
     additions = {
         "pretest_score": "FLOAT",
-        "pretest_completed_at": "DATETIME",
+        "pretest_completed_at": "TIMESTAMP",
         "posttest_score": "FLOAT",
-        "posttest_completed_at": "DATETIME",
+        "posttest_completed_at": "TIMESTAMP",
+        "consent_accepted_at": "TIMESTAMP",
+        "consent_signature_encrypted": "TEXT",
+        "pretest_verified_at": "TIMESTAMP",
+        "posttest_verified_at": "TIMESTAMP",
     }
     with engine.begin() as connection:
         for name, sql_type in additions.items():
@@ -40,6 +70,53 @@ def migrate_assessment_columns():
                 connection.execute(text(f"ALTER TABLE students ADD COLUMN {name} {sql_type}"))
 
 migrate_assessment_columns()
+
+
+def utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def encrypt_consent_signature(signature_data: str) -> str:
+    secret = os.getenv("CONSENT_SIGNATURE_ENCRYPTION_KEY", "").strip()
+    if not secret:
+        secret = os.getenv("SECRET_KEY", "").strip()
+    if len(secret) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail="Secure consent-signature storage is not configured.",
+        )
+    if secret == "dev-only-change-this-secret-before-deployment":
+        raise HTTPException(
+            status_code=503,
+            detail="Configure a private key before storing consent signatures.",
+        )
+
+    signature_base64 = signature_data.partition(",")[2]
+    signature_bytes = base64.b64decode(signature_base64, validate=True)
+    derived_key = hmac.new(
+        secret.encode("utf-8"),
+        b"gym-infection-prevention-consent-signature-v1",
+        hashlib.sha256,
+    ).digest()
+    fernet_key = base64.urlsafe_b64encode(derived_key)
+    return Fernet(fernet_key).encrypt(signature_bytes).decode("ascii")
+
+
+def save_participant_consent(student: Student, data: ConsentAcceptanceRequest):
+    if not data.consent_accepted:
+        raise HTTPException(status_code=400, detail="Accept the informed consent first.")
+    if data.email.lower().strip() != student.email.lower().strip():
+        raise HTTPException(status_code=400, detail="Consent email must match the participant account.")
+
+    name = data.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Please enter a valid participant name.")
+    student.name = name
+    student.consent_accepted_at = utc_now_naive()
+    student.consent_signature_encrypted = encrypt_consent_signature(
+        data.signature_data
+    )
+
 
 app = FastAPI(
     title="Gym Infection Prevention Research API",
@@ -72,35 +149,30 @@ def health():
 
 @app.post("/api/auth/signup")
 def signup(data: SignupRequest, db: Session = Depends(get_db)):
-    participant_id = data.participant_id.strip().upper()
+    if not data.consent_accepted:
+        raise HTTPException(status_code=400, detail="Accept the informed consent form first.")
+
     email = data.email.lower().strip()
     name = data.name.strip()
 
     if len(name) < 2:
         raise HTTPException(status_code=400, detail="Please enter a valid name.")
 
-    if len(participant_id) < 2:
-        raise HTTPException(
-            status_code=400, detail="Please enter a valid participant ID."
-        )
-
-    existing_participant = db.scalar(
-        select(Student).where(Student.participant_id == participant_id)
-    )
-    if existing_participant:
-        raise HTTPException(status_code=409, detail="Participant ID already exists.")
-
     existing_email = db.scalar(
-        select(Student).where(Student.email == email)
+        select(Student).where(func.lower(func.trim(Student.email)) == email)
     )
     if existing_email:
         raise HTTPException(status_code=409, detail="Email already registered.")
 
     student = Student(
-        participant_id=participant_id,
+        participant_id=secrets.token_hex(16),
         name=name,
         email=email,
         password_hash=hash_password(secrets.token_urlsafe(32)),
+        consent_accepted_at=utc_now_naive(),
+        consent_signature_encrypted=encrypt_consent_signature(
+            data.signature_data
+        ),
     )
     db.add(student)
     db.commit()
@@ -108,24 +180,44 @@ def signup(data: SignupRequest, db: Session = Depends(get_db)):
 
     return {
         "message": "Account created successfully.",
-        "participant_id": student.participant_id,
     }
 
 
 @app.post("/api/auth/login")
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+def participant_login(
+    data: ParticipantLoginRequest,
+    db: Session = Depends(get_db),
+):
     email = data.email.lower().strip()
-
-    student = db.scalar(select(Student).where(Student.email == email))
-    if not student:
+    student = db.scalar(
+        select(Student).where(func.lower(func.trim(Student.email)) == email)
+    )
+    if (
+        not student
+        or not student.consent_accepted_at
+        or not student.consent_signature_encrypted
+    ):
         raise HTTPException(
             status_code=401,
-            detail="No participant account was found for this email.",
+            detail="No consented participant account was found. Register first.",
         )
-
     return {
         "access_token": create_access_token(student),
         "token_type": "bearer",
+    }
+
+
+@app.post("/api/research/consent")
+def accept_consent(
+    data: ConsentAcceptanceRequest,
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    save_participant_consent(student, data)
+    db.commit()
+    return {
+        "accepted": True,
+        "accepted_at": student.consent_accepted_at.isoformat(),
     }
 
 
@@ -151,8 +243,6 @@ def get_student(
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    post_test_available = student.intervention_completed
-
     modules = db.scalars(
         select(ModuleProgress)
         .where(ModuleProgress.student_id == student.id)
@@ -162,38 +252,189 @@ def get_student(
     completed_modules = [
         module.module_number for module in modules if module.completed
     ]
+    assessments = db.scalars(
+        select(ParticipantAssessment).where(
+            ParticipantAssessment.student_id == student.id
+        )
+    ).all()
+    assessments_by_type = {item.assessment_type: item for item in assessments}
+    pretest = assessments_by_type.get("pretest")
+    posttest = assessments_by_type.get("posttest")
+    intervention_completed = pretest is not None and len(
+        set(completed_modules).intersection(range(1, 13))
+    ) == 12
 
     return {
         "name": student.name,
         "email": student.email,
-        "pretest_completed": student.pretest_completed,
-        "pretest_completed_at": student.pretest_completed_at.isoformat() if student.pretest_completed_at else None,
-        "intervention_completed": student.intervention_completed,
+        "pretest_completed": pretest is not None,
+        "pretest_completed_at": pretest.completed_at.isoformat() if pretest else None,
+        "intervention_completed": intervention_completed,
         "intervention_completed_at": (
             student.intervention_completed_at.isoformat()
-            if student.intervention_completed_at
+            if intervention_completed and student.intervention_completed_at
             else None
         ),
-        "posttest_completed": student.posttest_completed,
-        "posttest_completed_at": student.posttest_completed_at.isoformat() if student.posttest_completed_at else None,
-        "post_test_available": post_test_available,
+        "posttest_completed": posttest is not None,
+        "posttest_completed_at": posttest.completed_at.isoformat() if posttest else None,
+        "post_test_available": intervention_completed and posttest is None,
         "completed_modules": completed_modules,
     }
 
 
-@app.post("/api/research/pretest-complete")
-def complete_pretest(
-    data: AssessmentSubmission,
+def validate_assessment_type(assessment_type: str) -> None:
+    if assessment_type not in {"pretest", "posttest"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Assessment must be pretest or posttest.",
+        )
+
+
+def validate_answer_set(
+    answers: dict[str, str],
+    expected_ids: tuple[str, ...],
+    allowed_choices: tuple[str, ...],
+    section_name: str,
+) -> None:
+    if set(answers) != set(expected_ids):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Answer every required question in {section_name}.",
+        )
+    if any(answer not in allowed_choices for answer in answers.values()):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Choose a valid option for every question in {section_name}.",
+        )
+
+
+def completed_module_count(student_id: int, db: Session) -> int:
+    return db.scalar(
+        select(func.count(func.distinct(ModuleProgress.module_number))).where(
+            ModuleProgress.student_id == student_id,
+            ModuleProgress.completed.is_(True),
+            ModuleProgress.module_number >= 1,
+            ModuleProgress.module_number <= 12,
+        )
+    ) or 0
+
+
+@app.get("/api/research/assessments/{assessment_type}/questions")
+def get_assessment_questions(
+    assessment_type: str,
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    if not data.submitted:
-        raise HTTPException(status_code=400, detail="Confirm form submission first.")
-    if not student.pretest_completed:
+    validate_assessment_type(assessment_type)
+    if assessment_type == "pretest":
+        if db.scalar(
+            select(ParticipantAssessment.id).where(
+                ParticipantAssessment.student_id == student.id,
+                ParticipantAssessment.assessment_type == "pretest",
+            )
+        ):
+            raise HTTPException(status_code=409, detail="The pre-test is already complete.")
+    else:
+        has_pretest = db.scalar(
+            select(ParticipantAssessment.id).where(
+                ParticipantAssessment.student_id == student.id,
+                ParticipantAssessment.assessment_type == "pretest",
+            )
+        )
+        if not has_pretest or completed_module_count(student.id, db) != 12:
+            raise HTTPException(
+                status_code=409,
+                detail="Complete the pre-test and all intervention modules first.",
+            )
+
+    return {
+        "assessment_type": assessment_type,
+        **public_assessment_questions(),
+    }
+
+
+@app.post("/api/research/assessments/{assessment_type}/submit")
+def submit_assessment(
+    assessment_type: str,
+    data: NativeAssessmentSubmission,
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    validate_assessment_type(assessment_type)
+    validate_answer_set(
+        data.section_b_answers,
+        SECTION_B_QUESTION_IDS,
+        SECTION_B_CHOICE_IDS,
+        "Section B",
+    )
+    validate_answer_set(
+        data.section_c_answers,
+        SECTION_C_QUESTION_IDS,
+        SECTION_C_CHOICE_LABELS,
+        "Section C",
+    )
+
+    existing = db.scalar(
+        select(ParticipantAssessment.id).where(
+            ParticipantAssessment.student_id == student.id,
+            ParticipantAssessment.assessment_type == assessment_type,
+        )
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="This assessment was already submitted.")
+
+    if assessment_type == "posttest":
+        has_pretest = db.scalar(
+            select(ParticipantAssessment.id).where(
+                ParticipantAssessment.student_id == student.id,
+                ParticipantAssessment.assessment_type == "pretest",
+            )
+        )
+        if not has_pretest or completed_module_count(student.id, db) != 12:
+            raise HTTPException(
+                status_code=409,
+                detail="Complete the pre-test and all intervention modules before the post-test.",
+            )
+
+    section_b_score = sum(
+        data.section_b_answers[question_id] == correct_answer
+        for question_id, correct_answer in SECTION_B_ANSWER_KEY.items()
+    )
+    completed_at = utc_now_naive()
+    submission = ParticipantAssessment(
+        student_id=student.id,
+        assessment_type=assessment_type,
+        section_b_answers=data.section_b_answers,
+        section_c_answers=data.section_c_answers,
+        section_b_score=section_b_score,
+        section_c_score=None,
+        total_score=section_b_score,
+        completed_at=completed_at,
+    )
+    if assessment_type == "pretest":
         student.pretest_completed = True
-        student.pretest_completed_at = datetime.utcnow()
+        student.pretest_completed_at = completed_at
+        student.pretest_score = section_b_score
+    else:
+        student.posttest_completed = True
+        student.posttest_completed_at = completed_at
+        student.posttest_score = section_b_score
+
+    db.add(submission)
+    try:
         db.commit()
-    return {"message": "Pre-test completion recorded."}
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This assessment was already submitted.",
+        ) from error
+
+    return {
+        "message": f"{assessment_type.capitalize()} submitted successfully.",
+        "completed": True,
+        "completed_at": completed_at.isoformat(),
+    }
 
 
 @app.post("/api/research/module/{module_number}")
@@ -202,7 +443,13 @@ def complete_module(
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    if not student.pretest_completed:
+    has_pretest = db.scalar(
+        select(ParticipantAssessment.id).where(
+            ParticipantAssessment.student_id == student.id,
+            ParticipantAssessment.assessment_type == "pretest",
+        )
+    )
+    if not has_pretest:
         raise HTTPException(
             status_code=400,
             detail="Complete the pre-test first.",
@@ -224,85 +471,104 @@ def complete_module(
     if existing:
         existing.completed = True
         if existing.completed_at is None:
-            existing.completed_at = datetime.utcnow()
+            existing.completed_at = utc_now_naive()
     else:
         db.add(
             ModuleProgress(
                 student_id=student.id,
                 module_number=module_number,
                 completed=True,
-                completed_at=datetime.utcnow(),
+                completed_at=utc_now_naive(),
             )
         )
 
     db.commit()
 
-    completed_count = db.query(ModuleProgress).filter(
-        ModuleProgress.student_id == student.id,
-        ModuleProgress.completed.is_(True),
-    ).count()
+    completed_count = completed_module_count(student.id, db)
 
     if completed_count >= 12 and not student.intervention_completed:
         student.intervention_completed = True
-        student.intervention_completed_at = datetime.utcnow()
+        student.intervention_completed_at = utc_now_naive()
         db.commit()
 
     return {
         "message": "Module completion recorded.",
         "completed_modules": completed_count,
-        "intervention_completed": student.intervention_completed,
+        "intervention_completed": completed_count == 12,
     }
 
 
-@app.post("/api/research/posttest-complete")
-def complete_posttest(
-    data: AssessmentSubmission,
-    student: Student = Depends(get_current_student),
-    db: Session = Depends(get_db),
-):
-    if not data.submitted:
-        raise HTTPException(status_code=400, detail="Confirm form submission first.")
-    if not student.intervention_completed:
-        raise HTTPException(
-            status_code=400,
-            detail="Intervention has not been completed.",
-        )
-
-    if not student.posttest_completed:
-        student.posttest_completed = True
-        student.posttest_completed_at = datetime.utcnow()
-        db.commit()
-    return {"message": "Post-test completion recorded."}
-
-
-@app.get("/api/admin/assessments")
-def get_assessments(
-    admin: str = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
+@app.get(
+    "/api/admin/assessments",
+    dependencies=[Depends(get_current_admin)],
+)
+def get_assessments(db: Session = Depends(get_db)):
     students = db.scalars(select(Student).order_by(Student.name)).all()
+    native_assessments = db.scalars(select(ParticipantAssessment)).all()
+    by_student_and_type = {
+        (assessment.student_id, assessment.assessment_type): assessment
+        for assessment in native_assessments
+    }
+
+    def public_score(student: Student, assessment_type: str):
+        assessment = by_student_and_type.get((student.id, assessment_type))
+        if assessment:
+            return assessment.total_score
+        return getattr(student, f"{assessment_type}_score")
+
     return {
         "assessments": [
             {
                 "id": student.id,
                 "name": student.name,
                 "email": student.email,
-                "pretest_score": student.pretest_score,
-                "pretest_completed_at": student.pretest_completed_at.isoformat() if student.pretest_completed_at else None,
-                "posttest_score": student.posttest_score,
-                "posttest_completed_at": student.posttest_completed_at.isoformat() if student.posttest_completed_at else None,
+                "consent_accepted_at": (
+                    student.consent_accepted_at.isoformat()
+                    if student.consent_accepted_at
+                    else None
+                ),
+                "pretest_score": public_score(student, "pretest"),
+                "pretest_section_b_score": (
+                    by_student_and_type[(student.id, "pretest")].section_b_score
+                    if (student.id, "pretest") in by_student_and_type
+                    else student.pretest_score
+                ),
+                "pretest_section_c_score": None,
+                "pretest_completed_at": (
+                    by_student_and_type[(student.id, "pretest")].completed_at.isoformat()
+                    if (student.id, "pretest") in by_student_and_type
+                    else student.pretest_completed_at.isoformat()
+                    if student.pretest_completed_at
+                    else None
+                ),
+                "posttest_score": public_score(student, "posttest"),
+                "posttest_section_b_score": (
+                    by_student_and_type[(student.id, "posttest")].section_b_score
+                    if (student.id, "posttest") in by_student_and_type
+                    else student.posttest_score
+                ),
+                "posttest_section_c_score": None,
+                "posttest_completed_at": (
+                    by_student_and_type[(student.id, "posttest")].completed_at.isoformat()
+                    if (student.id, "posttest") in by_student_and_type
+                    else student.posttest_completed_at.isoformat()
+                    if student.posttest_completed_at
+                    else None
+                ),
             }
             for student in students
         ]
     }
 
 
-@app.patch("/api/admin/assessments/{student_id}/{assessment}")
+@app.patch(
+    "/api/admin/assessments/{student_id}/{assessment}",
+    dependencies=[Depends(get_current_admin)],
+)
 def update_assessment_score(
     student_id: int,
     assessment: str,
     data: AssessmentScore,
-    admin: str = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
     if assessment not in {"pretest", "posttest"}:
@@ -318,5 +584,57 @@ def update_assessment_score(
         if not student.posttest_completed:
             raise HTTPException(status_code=400, detail="Participant has not completed the post-test.")
         student.posttest_score = data.score
+    native_assessment = db.scalar(
+        select(ParticipantAssessment).where(
+            ParticipantAssessment.student_id == student.id,
+            ParticipantAssessment.assessment_type == assessment,
+        )
+    )
+    if native_assessment:
+        native_assessment.section_b_score = data.score
+        native_assessment.section_c_score = None
+        native_assessment.total_score = data.score
     db.commit()
     return {"message": "Assessment score saved."}
+
+
+@app.delete(
+    "/api/admin/participants/{student_id}",
+    dependencies=[Depends(get_current_admin)],
+)
+def delete_participant(
+    student_id: int,
+    data: ParticipantDeletionRequest,
+    db: Session = Depends(get_db),
+):
+    student = db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Participant was not found.")
+    if not hmac.compare_digest(
+        data.email_confirmation.strip().lower(),
+        student.email.strip().lower(),
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter the participant's email address to confirm permanent deletion.",
+        )
+
+    db.execute(delete(ModuleProgress).where(ModuleProgress.student_id == student.id))
+    db.execute(
+        delete(GoogleFormResponse).where(
+            GoogleFormResponse.student_id == student.id
+        )
+    )
+    db.execute(
+        delete(ParticipantAssessment).where(
+            ParticipantAssessment.student_id == student.id
+        )
+    )
+    db.execute(
+        delete(ParticipantLoginCode).where(
+            ParticipantLoginCode.student_id == student.id
+        )
+    )
+    db.delete(student)
+    db.commit()
+    return {"deleted": True}
