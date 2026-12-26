@@ -5,7 +5,11 @@ import { api } from "../api";
 export default function Dashboard({ student, onRefresh, onIntervention, onLogout }) {
   const [assessment, setAssessment] = useState(null);
   const [questions, setQuestions] = useState(null);
-  const [answers, setAnswers] = useState({ section_b: {}, section_c: {} });
+  const [answers, setAnswers] = useState({
+    section_b: {},
+    section_c: {},
+    demographics: {},
+  });
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -15,7 +19,7 @@ export default function Dashboard({ student, onRefresh, onIntervention, onLogout
 
     let active = true;
     setQuestions(null);
-    setAnswers({ section_b: {}, section_c: {} });
+    setAnswers({ section_b: {}, section_c: {}, demographics: {} });
     setError("");
     setLoadingQuestions(true);
 
@@ -46,8 +50,60 @@ export default function Dashboard({ student, onRefresh, onIntervention, onLogout
     }));
   }
 
+  function updateDemographic(field, value) {
+    setAnswers((current) => {
+      const demographics = {
+        information_sources: [],
+        information_source_other: "",
+        ...current.demographics,
+        [field]: value,
+      };
+      if (field === "received_prevention_information" && value === "No") {
+        demographics.information_sources = [];
+        demographics.information_source_other = "";
+      }
+      if (field === "information_sources" && !value.includes("Others")) {
+        demographics.information_source_other = "";
+      }
+      return { ...current, demographics };
+    });
+  }
+
+  function toggleInformationSource(source) {
+    const sources = answers.demographics.information_sources || [];
+    updateDemographic(
+      "information_sources",
+      sources.includes(source)
+        ? sources.filter((item) => item !== source)
+        : [...sources, source]
+    );
+  }
+
+  const demographics = answers.demographics;
+  const demographicsComplete = Boolean(
+    demographics.age_range &&
+    demographics.gender &&
+    demographics.college_name?.trim() &&
+    demographics.education_level &&
+    demographics.gym_attendance_duration &&
+    demographics.gym_attendance_frequency &&
+    demographics.workout_session_duration &&
+    demographics.received_prevention_information &&
+    (
+      demographics.received_prevention_information === "No" ||
+      (
+        demographics.information_sources?.length &&
+        (
+          !demographics.information_sources.includes("Others") ||
+          demographics.information_source_other?.trim()
+        )
+      )
+    )
+  );
+
   const allQuestionsAnswered = Boolean(
     questions &&
+    (assessment !== "pretest" || demographicsComplete) &&
     questions.section_b.questions.every((question) => answers.section_b[question.id]) &&
     questions.section_c.questions.every((question) => answers.section_c[question.id])
   );
@@ -62,6 +118,7 @@ export default function Dashboard({ student, onRefresh, onIntervention, onLogout
       await api.submitAssessment(assessment, {
         section_b_answers: answers.section_b,
         section_c_answers: answers.section_c,
+        ...(assessment === "pretest" ? { demographics: answers.demographics } : {}),
       });
       await onRefresh();
       setAssessment(null);
@@ -70,6 +127,73 @@ export default function Dashboard({ student, onRefresh, onIntervention, onLogout
     } finally {
       setSaving(false);
     }
+  }
+
+  function renderDemographics() {
+    const section = questions?.section_a;
+    if (!section) return null;
+
+    return (
+      <section className="assessment-section">
+        <h3>{section.title}</h3>
+        <p>{section.instructions}</p>
+        {section.questions.map((question) => {
+          if (question.show_when) {
+            const currentValue = demographics[question.show_when.field];
+            const visible = question.show_when.equals
+              ? currentValue === question.show_when.equals
+              : Array.isArray(currentValue) &&
+                currentValue.includes(question.show_when.includes);
+            if (!visible) return null;
+          }
+
+          if (question.type === "text") {
+            return (
+              <label className="demographic-text-field" key={question.id}>
+                <span>{question.prompt}</span>
+                <input
+                  type="text"
+                  required={question.id === "college_name" || question.id === "information_source_other"}
+                  value={demographics[question.id] || ""}
+                  onChange={(event) => updateDemographic(question.id, event.target.value)}
+                  maxLength="200"
+                />
+              </label>
+            );
+          }
+
+          return (
+            <fieldset className="assessment-question" key={question.id}>
+              <legend>{question.prompt}</legend>
+              <div className="assessment-options">
+                {question.options.map((option) => (
+                  <label className="assessment-option" key={option}>
+                    <input
+                      type={question.type === "multiple_choice" ? "checkbox" : "radio"}
+                      name={`demographic-${question.id}`}
+                      value={option}
+                      checked={
+                        question.type === "multiple_choice"
+                          ? (demographics[question.id] || []).includes(option)
+                          : demographics[question.id] === option
+                      }
+                      onChange={() => {
+                        if (question.type === "multiple_choice") {
+                          toggleInformationSource(option);
+                        } else {
+                          updateDemographic(question.id, option);
+                        }
+                      }}
+                    />
+                    <span>{option}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          );
+        })}
+      </section>
+    );
   }
 
   function renderQuestions(sectionKey) {
@@ -184,10 +308,11 @@ export default function Dashboard({ student, onRefresh, onIntervention, onLogout
             {error && <div className="error" role="alert">{error}</div>}
             {questions && (
               <form onSubmit={submitAssessment}>
+                {assessment === "pretest" && renderDemographics()}
                 {renderQuestions("section_b")}
                 {renderQuestions("section_c")}
                 <div className="assessment-submit">
-                  <p>All questions are required. Section C is a survey and does not contribute to the assessment score.</p>
+                  <p>Answer every required question. Section C records practice responses; your scores remain hidden from participant pages.</p>
                   <button className="primary-button full" type="submit" disabled={saving || !allQuestionsAnswered}>
                     {saving ? "SUBMITTING..." : "SUBMIT ASSESSMENT"}
                   </button>

@@ -171,6 +171,9 @@ class ParticipantAssessment(Base):
     assessment_type: Mapped[str] = mapped_column(String(10), nullable=False)
     section_b_answers: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
     section_c_answers: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    demographics_data: Mapped[dict[str, str | list[str]] | None] = mapped_column(
+        JSON, nullable=True
+    )
     section_b_score: Mapped[int] = mapped_column(Integer, nullable=False)
     section_c_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_score: Mapped[int] = mapped_column(Integer, nullable=False)

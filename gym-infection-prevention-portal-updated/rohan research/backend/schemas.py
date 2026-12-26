@@ -50,13 +50,14 @@ class TokenResponse(BaseModel):
 class NativeAssessmentSubmission(BaseModel):
     section_b_answers: dict[str, str]
     section_c_answers: dict[str, str]
+    demographics: dict[str, str | list[str]] | None = None
 
 
 class AssessmentScore(BaseModel):
     score: int = Field(
         ge=0,
-        le=30,
-        description="Section B/total score entered by an administrator",
+        le=150,
+        description="Section score entered by an administrator",
     )
 
 

@@ -10,15 +10,17 @@
 ## Participant workflow
 1. Before login or signup, review the in-site consent summary. Enter your name and email, draw your signature, and check **I agree and continue**. The server records the consent timestamp and stores the signature encrypted with the participant record.
 2. Register or sign in with the consent email. Participants do not create or enter a password or participant ID. Login requires only the registered email address.
-3. Complete the native website pre-test. It contains only Sections B and C of the supplied questionnaire. The backend validates every answer and records the submission before unlocking the intervention.
+3. Complete Section A demographics and Sections B and C in the native pre-test. Section A is collected with the pre-test only; Section B and the Section C checklist are repeated for the post-test. The backend validates the answers and records the submission before unlocking the intervention.
 4. Complete all 12 intervention modules. The post-test then unlocks immediately and uses the same Sections B and C questions.
 5. Scores are calculated and saved on the server, linked to the participant's internal database record. Participants can see completion status and module progress, but never scores.
 
 ## Native assessment content and scoring
 
-The questionnaire wording, order, and answer choices are reproduced from Sections B and C of the source form; Section A is not included. Section B is scored on the server using the supplied answer key: one point per correct answer, zero for an incorrect answer, maximum 30. Section C is stored with the submission as a survey and has no score weight. The total score equals the Section B score. Both sections require an answer to every question.
+The native pre-test includes the supplied Section A socio-demographic items; age, gender, education, college name, gym attendance, and information-source responses are stored with the pre-test. The duplicate gym-duration choice was clarified as “2–3 months.” The Section A source question allows multiple choices and requires a description when “Others” is selected.
 
-The API does not return answer keys, responses, or scores to participants. Authenticated administrators can view and update the 0–30 score in the admin area. The native submission, section answers, scores, and completion timestamp are stored in the database with the participant's internal record ID.
+Sections B and C use the exact prompts and choices from the supplied questionnaire; Section A appears only in the pre-test. Section B is scored on the server using the supplied key: one point per correct answer, maximum 30. Section C follows the uploaded checklist scoring: Always=5, Often=4, Sometimes=3, Rarely=2, Never=1, for a practice score of 30–150. Its interpretation is 30–74 Poor, 75–112 Average, and 113–150 Good practice. The stored total is Section B plus Section C (30–180); the two section scores and Section C interpretation are also available to admins. Every displayed required question must be answered.
+
+The API does not return demographics, answer keys, responses, or scores to participants. Authenticated administrators can review Section A and view or edit the Section B and Section C scores in the protected admin area. The native responses, demographics, scores, and completion timestamp are stored in the database with the participant's internal record ID.
 
 ## Email-only participant sign-in
 
@@ -26,7 +28,7 @@ Participant email addresses are not verified during login. Anyone who knows a re
 
 ## Admin access and participant deletion
 
-Set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` in the backend environment (`backend/.env` locally or the API service's environment settings on Render). Use **Admin login** on the portal. The protected admin page shows participant names, emails, consent dates, and assessment dates; admins can enter or edit Section B/total scores. Section C is not scored. Consent signatures are never returned by participant or admin listing APIs.
+Set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` in the backend environment (`backend/.env` locally or the API service's environment settings on Render). Use **Admin login** on the portal. The protected admin page shows participant names, emails, consent dates, Section A demographics, assessment dates, both section scores, the combined total, and the Section C practice interpretation; admins can edit Section B and Section C scores. Consent signatures are never returned by participant or admin listing APIs.
 
 An administrator can permanently delete a participant by typing the participant's email in the confirmation dialog. The server deletes the participant, consent and encrypted signature, native assessment answers and scores, module progress, and any retained legacy records in one operation. This cannot be undone. Hosted database snapshots or backups, if retained by the provider, follow that provider's retention policy.
 

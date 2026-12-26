@@ -595,6 +595,14 @@ footer {
 .assessment-option input { width: 18px; height: 18px; flex: 0 0 18px; margin: 2px 0 0; accent-color: #176b50; }
 .assessment-submit { margin-top: 22px; padding-top: 16px; border-top: 1px solid #e3ebe7; }
 .assessment-submit .primary-button:disabled { opacity: .5; cursor: not-allowed; }
+.demographic-text-field { display: grid; gap: 8px; margin: 14px 0; color: #263b32; font-weight: 750; line-height: 1.5; }
+.demographic-text-field input { width: 100%; padding: 12px; border: 1px solid #cbdad2; border-radius: 9px; font: inherit; }
+.admin-demographic-details summary { color: #176b50; font-weight: 750; cursor: pointer; }
+.admin-demographic-details dl { min-width: 240px; margin: 10px 0 0; white-space: normal; }
+.admin-demographic-details dl > div { margin: 8px 0; }
+.admin-demographic-details dt { color: #64736c; font-size: 12px; font-weight: 700; }
+.admin-demographic-details dd { margin: 2px 0 0; color: #263b32; }
+.admin-score-interpretation { display: block; max-width: 150px; margin-top: 5px; color: #52616b; white-space: normal; }
 @media (max-width: 600px) {
   .assessment-overlay { padding: 8px; place-items: start center; }
   .assessment-modal { padding: 23px 15px; max-height: calc(100vh - 16px); }

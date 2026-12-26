@@ -21,8 +21,10 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
       const result = await api.getAdminAssessments();
       setRows(result.assessments);
       setDrafts(Object.fromEntries(result.assessments.flatMap((row) => [
-        [`${row.id}-pretest`, row.pretest_score ?? ""],
-        [`${row.id}-posttest`, row.posttest_score ?? ""],
+        [`${row.id}-pretest-b`, row.pretest_section_b_score ?? ""],
+        [`${row.id}-pretest-c`, row.pretest_section_c_score ?? ""],
+        [`${row.id}-posttest-b`, row.posttest_section_b_score ?? ""],
+        [`${row.id}-posttest-c`, row.posttest_section_c_score ?? ""],
       ])));
     } catch (err) {
       setError(err.message);
@@ -31,17 +33,19 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
     }
   }
 
-  async function saveScore(row, assessment) {
-    const key = `${row.id}-${assessment}`;
+  async function saveScore(row, assessment, section) {
+    const key = `${row.id}-${assessment}-${section}`;
     const value = drafts[key];
-    if (value === "" || !Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 30) {
-      setError("Enter a whole-number Section B score from 0 to 30.");
+    const minimum = section === "b" ? 0 : 30;
+    const maximum = section === "b" ? 30 : 150;
+    if (value === "" || !Number.isInteger(Number(value)) || Number(value) < minimum || Number(value) > maximum) {
+      setError(`Enter a whole-number Section ${section.toUpperCase()} score from ${minimum} to ${maximum}.`);
       return;
     }
     setSavingKey(key);
     setError("");
     try {
-      await api.saveAdminScore(row.id, assessment, value);
+      await api.saveAdminScore(row.id, assessment, section, value);
       await loadRows();
     } catch (err) {
       setError(err.message);
@@ -74,14 +78,53 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
     }
   }
 
-  function scoreCell(row, assessment) {
-    const key = `${row.id}-${assessment}`;
+  function scoreCell(row, assessment, section) {
+    const key = `${row.id}-${assessment}-${section}`;
+    const scoreField = `${assessment}_section_${section}_score`;
     const completedAt = row[`${assessment}_completed_at`];
+    const scoreAvailable = completedAt && (section === "b" || row[scoreField] != null);
+    const minimum = section === "b" ? 0 : 30;
+    const maximum = section === "b" ? 30 : 150;
     return (
       <div className="admin-score-editor">
-        <input aria-label={`${assessment} Section B score for ${row.name}`} type="number" min="0" max="30" step="1" value={drafts[key] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [key]: event.target.value }))} placeholder={completedAt ? "Enter score" : "Not completed"} disabled={!completedAt} />
-        <button className="score-save-button" disabled={!completedAt || savingKey === key || String(drafts[key] ?? "") === String(row[`${assessment}_score`] ?? "")} onClick={() => saveScore(row, assessment)}>{savingKey === key ? "Saving…" : "Save"}</button>
+        <input aria-label={`${assessment} Section ${section.toUpperCase()} score for ${row.name}`} type="number" min={minimum} max={maximum} step="1" value={drafts[key] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [key]: event.target.value }))} placeholder={completedAt ? "Score" : "Not completed"} disabled={!scoreAvailable} />
+        <button className="score-save-button" disabled={!scoreAvailable || savingKey === key || String(drafts[key] ?? "") === String(row[scoreField] ?? "")} onClick={() => saveScore(row, assessment, section)}>{savingKey === key ? "Saving…" : "Save"}</button>
       </div>
+    );
+  }
+
+  function demographicDetails(row) {
+    const data = row.pretest_demographics;
+    if (!data) return "Not recorded";
+
+    const labels = {
+      age_range: "Age",
+      gender: "Gender",
+      college_name: "College",
+      education_level: "Education",
+      gym_attendance_duration: "Gym attendance",
+      gym_attendance_frequency: "Gym frequency",
+      workout_session_duration: "Session duration",
+      received_prevention_information: "Prior information",
+      information_sources: "Information sources",
+      information_source_other: "Other source",
+    };
+    return (
+      <details className="admin-demographic-details">
+        <summary>View Section A</summary>
+        <dl>
+          {Object.entries(labels).map(([field, label]) => {
+            const value = data[field];
+            if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) return null;
+            return (
+              <div key={field}>
+                <dt>{label}</dt>
+                <dd>{Array.isArray(value) ? value.join(", ") : value}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      </details>
     );
   }
 
@@ -123,13 +166,13 @@ export default function Admin({ loginOnly = false, onLogin, onLogout, onBack }) 
     <>
       <header className="topbar"><div className="brand">🛡️ Gym Infection Prevention · Admin</div><button className="logout-button" onClick={onLogout}>Logout</button></header>
       <main className="container">
-        <section className="welcome hero-card"><div><span className="research-badge">RESTRICTED ADMIN VIEW</span><h1>Assessment Scores</h1><p>Section B and total scores (0–30) are shown with participant names. Section C is stored as a survey and is not scored.</p></div><button className="logout-button" onClick={loadRows} disabled={loading}>Refresh</button></section>
+        <section className="welcome hero-card"><div><span className="research-badge">RESTRICTED ADMIN VIEW</span><h1>Assessment Results</h1><p>Review Section A demographics and edit assessment scores. Section B is 0–30; Section C practice scores are 30–150 with the checklist interpretation.</p></div><button className="logout-button" onClick={loadRows} disabled={loading}>Refresh</button></section>
         {error && !deleteTarget && <div className="error">{error}</div>}
         {success && <div className="success">{success}</div>}
         <section className="admin-table-card">
           {loading ? <p>Loading assessment records…</p> : rows.length === 0 ? <p>No participant records are available yet.</p> : (
-            <div className="table-scroll"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Consent date</th><th>Pre-test B / total (0–30)</th><th>Pre-test date</th><th>Post-test B / total (0–30)</th><th>Post-test date</th><th>Participant record</th></tr></thead>
-              <tbody>{rows.map((row) => <tr key={row.id}><td>{row.name}</td><td>{row.email}</td><td>{row.consent_accepted_at ? new Date(`${row.consent_accepted_at}Z`).toLocaleString() : "—"}</td><td>{scoreCell(row, "pretest")}</td><td>{row.pretest_completed_at ? new Date(row.pretest_completed_at + "Z").toLocaleString() : "—"}</td><td>{scoreCell(row, "posttest")}</td><td>{row.posttest_completed_at ? new Date(row.posttest_completed_at + "Z").toLocaleString() : "—"}</td><td><button className="danger-button" onClick={() => { setDeleteTarget(row); setDeleteEmail(""); setError(""); }}>Delete participant</button></td></tr>)}</tbody>
+            <div className="table-scroll"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Consent date</th><th>Section A</th><th>Pre-test B (0–30)</th><th>Pre-test C (30–150)</th><th>Pre-test total</th><th>Pre-test date</th><th>Post-test B (0–30)</th><th>Post-test C (30–150)</th><th>Post-test total</th><th>Post-test date</th><th>Participant record</th></tr></thead>
+              <tbody>{rows.map((row) => <tr key={row.id}><td>{row.name}</td><td>{row.email}</td><td>{row.consent_accepted_at ? new Date(`${row.consent_accepted_at}Z`).toLocaleString() : "—"}</td><td>{demographicDetails(row)}</td><td>{scoreCell(row, "pretest", "b")}</td><td>{scoreCell(row, "pretest", "c")}{row.pretest_section_c_interpretation && <small className="admin-score-interpretation">{row.pretest_section_c_interpretation}</small>}</td><td>{row.pretest_score ?? "—"}</td><td>{row.pretest_completed_at ? new Date(`${row.pretest_completed_at}Z`).toLocaleString() : "—"}</td><td>{scoreCell(row, "posttest", "b")}</td><td>{scoreCell(row, "posttest", "c")}{row.posttest_section_c_interpretation && <small className="admin-score-interpretation">{row.posttest_section_c_interpretation}</small>}</td><td>{row.posttest_score ?? "—"}</td><td>{row.posttest_completed_at ? new Date(`${row.posttest_completed_at}Z`).toLocaleString() : "—"}</td><td><button className="danger-button" onClick={() => { setDeleteTarget(row); setDeleteEmail(""); setError(""); }}>Delete participant</button></td></tr>)}</tbody>
             </table></div>
           )}
         </section>

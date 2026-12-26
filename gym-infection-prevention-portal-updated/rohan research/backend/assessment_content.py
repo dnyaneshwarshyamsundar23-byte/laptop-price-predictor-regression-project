@@ -290,10 +290,145 @@ _SECTION_C_OPTIONS = (
     "Rarely (2)",
     "Never (1)",
 )
+SECTION_C_SCORE_VALUES = {
+    "Always (5)": 5,
+    "Often (4)": 4,
+    "Sometimes (3)": 3,
+    "Rarely (2)": 2,
+    "Never (1)": 1,
+}
+SECTION_C_INTERPRETATIONS = (
+    (74, "Poor Practice (<50%)"),
+    (112, "Average Practice (50%–75%)"),
+    (150, "Good Practice (>75%)"),
+)
+
+SECTION_A_FIELDS = {
+    "age_range": (
+        "Age (in completed years)",
+        ("18–19 years", "20–21 years", "22–23 years", "24–25 years"),
+    ),
+    "gender": ("Gender", ("Male", "Female", "Other")),
+    "education_level": (
+        "Level of Education",
+        ("Undergraduate (UG)", "Postgraduate (PG)"),
+    ),
+    "gym_attendance_duration": (
+        "Duration of Gym Attendance",
+        ("Less than 1 month", "1–3 months", "2–3 months"),
+    ),
+    "gym_attendance_frequency": (
+        "Frequency of Gym Attendance",
+        ("1–2 days/week", "3–4 days/week", "5–6 days/week", "Daily"),
+    ),
+    "workout_session_duration": (
+        "Duration of Each Workout Session",
+        (
+            "Less than 30 minutes",
+            "30–60 minutes",
+            "61–90 minutes",
+            "More than 90 minutes",
+        ),
+    ),
+    "received_prevention_information": (
+        "Have you received any information regarding the prevention of cross-infection in gyms?",
+        ("Yes", "No"),
+    ),
+    "information_sources": (
+        "If yes, what was the source of information?",
+        (
+            "Internet/Social Media",
+            "Gym Trainer",
+            "Healthcare Professional",
+            "Friends/Family",
+            "Books/Newspapers",
+            "Others",
+        ),
+    ),
+}
 SECTION_B_QUESTION_IDS = tuple(SECTION_B_ANSWER_KEY)
 SECTION_B_CHOICE_IDS = _SECTION_B_OPTIONS
 SECTION_C_QUESTION_IDS = tuple(str(number) for number in range(1, len(_SECTION_C) + 1))
 SECTION_C_CHOICE_LABELS = _SECTION_C_OPTIONS
+
+
+def public_demographic_questions() -> dict[str, object]:
+    return {
+        "title": "SECTION A: SOCIO-DEMOGRAPHIC DATA",
+        "instructions": (
+            "Please click the appropriate option or fill in the blanks wherever necessary."
+        ),
+        "questions": [
+            {
+                "id": "age_range",
+                "prompt": "1. Age (in completed years)",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["age_range"][1]),
+            },
+            {
+                "id": "gender",
+                "prompt": "2. Gender",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["gender"][1]),
+            },
+            {
+                "id": "college_name",
+                "prompt": "3. Name of College",
+                "type": "text",
+            },
+            {
+                "id": "education_level",
+                "prompt": "4. Level of Education",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["education_level"][1]),
+            },
+            {
+                "id": "gym_attendance_duration",
+                "prompt": "5. Duration of Gym Attendance",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["gym_attendance_duration"][1]),
+            },
+            {
+                "id": "gym_attendance_frequency",
+                "prompt": "6. Frequency of Gym Attendance",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["gym_attendance_frequency"][1]),
+            },
+            {
+                "id": "workout_session_duration",
+                "prompt": "7. Duration of Each Workout Session",
+                "type": "single_choice",
+                "options": list(SECTION_A_FIELDS["workout_session_duration"][1]),
+            },
+            {
+                "id": "received_prevention_information",
+                "prompt": "8. Have you received any information regarding the prevention of cross-infection in gyms?",
+                "type": "single_choice",
+                "options": list(
+                    SECTION_A_FIELDS["received_prevention_information"][1]
+                ),
+            },
+            {
+                "id": "information_sources",
+                "prompt": "9. If yes, what was the source of information? (Select all that apply)",
+                "type": "multiple_choice",
+                "options": list(SECTION_A_FIELDS["information_sources"][1]),
+                "show_when": {
+                    "field": "received_prevention_information",
+                    "equals": "Yes",
+                },
+            },
+            {
+                "id": "information_source_other",
+                "prompt": "Others (Specify)",
+                "type": "text",
+                "show_when": {
+                    "field": "information_sources",
+                    "includes": "Others",
+                },
+            },
+        ],
+    }
 
 
 def public_assessment_questions() -> dict[str, object]:

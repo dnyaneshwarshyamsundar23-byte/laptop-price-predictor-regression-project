@@ -37,13 +37,29 @@ SIGNATURE_DATA = (
 )
 
 
-def full_answers():
-    return NativeAssessmentSubmission(
-        section_b_answers=dict(SECTION_B_ANSWER_KEY),
-        section_c_answers={
-            question["id"]: "Always (5)"
+def full_answers(include_demographics=True, section_c_answer="Always (5)"):
+    payload = {
+        "section_b_answers": dict(SECTION_B_ANSWER_KEY),
+        "section_c_answers": {
+            question["id"]: section_c_answer
             for question in public_assessment_questions()["section_c"]["questions"]
         },
+    }
+    if include_demographics:
+        payload["demographics"] = {
+            "age_range": "20–21 years",
+            "gender": "Other",
+            "college_name": "Test College",
+            "education_level": "Undergraduate (UG)",
+            "gym_attendance_duration": "2–3 months",
+            "gym_attendance_frequency": "3–4 days/week",
+            "workout_session_duration": "30–60 minutes",
+            "received_prevention_information": "Yes",
+            "information_sources": ["Gym Trainer", "Others"],
+            "information_source_other": "College workshop",
+        }
+    return NativeAssessmentSubmission(
+        **payload,
     )
 
 
@@ -149,6 +165,9 @@ class ResearchFlowTests(unittest.TestCase):
         legacy_engine = create_engine("sqlite://")
         with legacy_engine.begin() as connection:
             connection.execute(text("CREATE TABLE students (id INTEGER PRIMARY KEY)"))
+            connection.execute(
+                text("CREATE TABLE participant_assessments (id INTEGER PRIMARY KEY)")
+            )
 
         original_engine = main.engine
         main.engine = legacy_engine
@@ -158,18 +177,61 @@ class ResearchFlowTests(unittest.TestCase):
                 column["name"]
                 for column in inspect(legacy_engine).get_columns("students")
             }
+            assessment_columns = {
+                column["name"]
+                for column in inspect(legacy_engine).get_columns(
+                    "participant_assessments"
+                )
+            }
         finally:
             main.engine = original_engine
             legacy_engine.dispose()
 
         self.assertIn("consent_signature_encrypted", columns)
+        self.assertIn("demographics_data", assessment_columns)
+
+    def test_existing_native_assessment_migrates_practice_score_and_combined_total(self):
+        student = self.make_student()
+        assessment = ParticipantAssessment(
+            student_id=student.id,
+            assessment_type="pretest",
+            section_b_answers=dict(SECTION_B_ANSWER_KEY),
+            section_c_answers={
+                question["id"]: "Often (4)"
+                for question in public_assessment_questions()["section_c"]["questions"]
+            },
+            demographics_data=None,
+            section_b_score=27,
+            section_c_score=None,
+            total_score=27,
+            completed_at=utcnow_naive(),
+        )
+        self.db.add(assessment)
+        self.db.commit()
+
+        main.migrate_native_assessment_scores()
+        self.db.refresh(assessment)
+        self.db.refresh(student)
+
+        self.assertEqual(assessment.section_c_score, 120)
+        self.assertEqual(assessment.total_score, 147)
+        self.assertEqual(student.pretest_score, 147)
 
     def test_native_assessments_validate_score_and_gate_intervention_and_posttest(self):
         student = self.make_student()
         questions = main.get_assessment_questions("pretest", student, self.db)
+        self.assertEqual(len(questions["section_a"]["questions"]), 10)
         self.assertEqual(len(questions["section_b"]["questions"]), 30)
         self.assertEqual(len(questions["section_c"]["questions"]), 30)
         self.assertNotIn("answer_key", str(questions).lower())
+        self.assertNotIn("scoring", questions["section_c"])
+
+        posttest_locked_questions = None
+        with self.assertRaises(HTTPException):
+            posttest_locked_questions = main.get_assessment_questions(
+                "posttest", student, self.db
+            )
+        self.assertIsNone(posttest_locked_questions)
 
         incomplete = full_answers().model_dump()
         incomplete["section_c_answers"].pop("30")
@@ -188,9 +250,11 @@ class ResearchFlowTests(unittest.TestCase):
             assessment_type="pretest"
         ).one()
         self.assertEqual(pretest.section_b_score, 30)
-        self.assertIsNone(pretest.section_c_score)
-        self.assertEqual(pretest.total_score, 30)
+        self.assertEqual(pretest.section_c_score, 150)
+        self.assertEqual(pretest.total_score, 180)
         self.assertEqual(pretest.section_c_answers["30"], "Always (5)")
+        self.assertEqual(pretest.demographics_data["college_name"], "Test College")
+        self.assertEqual(pretest.demographics_data["information_source_other"], "College workshop")
 
         with self.assertRaises(HTTPException) as error:
             main.submit_assessment("pretest", full_answers(), student, self.db)
@@ -199,6 +263,7 @@ class ResearchFlowTests(unittest.TestCase):
         participant_data = main.get_student(student, self.db)
         self.assertTrue(participant_data["pretest_completed"])
         self.assertNotIn("pretest_score", participant_data)
+        self.assertNotIn("pretest_demographics", participant_data)
         self.assertNotIn("participant_id", participant_data)
         self.assertNotIn("consent_signature_encrypted", participant_data)
 
@@ -209,7 +274,8 @@ class ResearchFlowTests(unittest.TestCase):
 
         posttest_questions = main.get_assessment_questions("posttest", student, self.db)
         self.assertEqual(posttest_questions["assessment_type"], "posttest")
-        post_answers = full_answers()
+        self.assertNotIn("section_a", posttest_questions)
+        post_answers = full_answers(include_demographics=False)
         post_answers.section_b_answers["1"] = "D"
         result = main.submit_assessment("posttest", post_answers, student, self.db)
         self.assertTrue(result["completed"])
@@ -218,8 +284,9 @@ class ResearchFlowTests(unittest.TestCase):
             assessment_type="posttest"
         ).one()
         self.assertEqual(posttest.section_b_score, 29)
-        self.assertEqual(posttest.total_score, 29)
-        self.assertIsNone(posttest.section_c_score)
+        self.assertEqual(posttest.section_c_score, 150)
+        self.assertEqual(posttest.total_score, 179)
+        self.assertIsNone(posttest.demographics_data)
         participant_data = main.get_student(student, self.db)
         self.assertTrue(participant_data["posttest_completed"])
         self.assertNotIn("posttest_score", participant_data)
@@ -236,6 +303,17 @@ class ResearchFlowTests(unittest.TestCase):
             main.submit_assessment(
                 "pretest",
                 NativeAssessmentSubmission(**invalid),
+                student,
+                self.db,
+            )
+        self.assertEqual(error.exception.status_code, 422)
+
+        invalid_demographics = full_answers().model_dump()
+        invalid_demographics["demographics"]["information_sources"] = []
+        with self.assertRaises(HTTPException) as error:
+            main.submit_assessment(
+                "pretest",
+                NativeAssessmentSubmission(**invalid_demographics),
                 student,
                 self.db,
             )
@@ -272,15 +350,41 @@ class ResearchFlowTests(unittest.TestCase):
         score_result = main.update_assessment_score(
             student.id,
             "pretest",
+            "b",
             AssessmentScore(score=24),
             self.db,
         )
         self.assertTrue(score_result["message"])
         native_score = self.db.query(ParticipantAssessment).one()
         self.assertEqual(native_score.section_b_score, 24)
-        self.assertEqual(native_score.total_score, 24)
+        self.assertEqual(native_score.total_score, 174)
         admin_rows = main.get_assessments(self.db)["assessments"]
-        self.assertEqual(admin_rows[0]["pretest_score"], 24)
+        self.assertEqual(admin_rows[0]["pretest_score"], 174)
+        self.assertEqual(admin_rows[0]["pretest_section_c_score"], 150)
+        self.assertEqual(admin_rows[0]["pretest_demographics"]["college_name"], "Test College")
+        self.assertEqual(
+            admin_rows[0]["pretest_section_c_interpretation"],
+            "Good Practice (>75%)",
+        )
+
+        main.update_assessment_score(
+            student.id,
+            "pretest",
+            "c",
+            AssessmentScore(score=100),
+            self.db,
+        )
+        self.assertEqual(native_score.section_c_score, 100)
+        self.assertEqual(native_score.total_score, 124)
+        with self.assertRaises(HTTPException) as error:
+            main.update_assessment_score(
+                student.id,
+                "pretest",
+                "c",
+                AssessmentScore(score=29),
+                self.db,
+            )
+        self.assertEqual(error.exception.status_code, 422)
 
         with self.assertRaises(HTTPException) as error:
             main.delete_participant(

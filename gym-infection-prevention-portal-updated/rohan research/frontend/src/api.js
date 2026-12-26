@@ -132,8 +132,8 @@ export const api = {
     });
   },
 
-  saveAdminScore(studentId, assessment, score) {
-    return request(`/admin/assessments/${studentId}/${assessment}`, {
+  saveAdminScore(studentId, assessment, section, score) {
+    return request(`/admin/assessments/${studentId}/${assessment}/${section}`, {
       method: "PATCH",
       headers: { Authorization: `Bearer ${localStorage.getItem("adminToken") || ""}` },
       body: JSON.stringify({ score: Number(score) }),
